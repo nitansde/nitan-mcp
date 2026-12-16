@@ -9,6 +9,7 @@ import sys
 import json
 import cloudscraper
 from typing import Dict, Optional
+from urllib3.util.request import ACCEPT_ENCODING
 
 # Try to import brotli for decompression support
 try:
@@ -25,6 +26,17 @@ except ImportError:
 # Global scraper instance to maintain session across requests
 _scraper_instance: Optional[cloudscraper.CloudScraper] = None
 _base_url: Optional[str] = None
+
+
+def decodable_headers(headers):
+    """Advertise only the compressions urllib3 can actually decode here.
+
+    The caller sends "br, zstd" unconditionally; without the optional packages the
+    compressed bytes would be returned to the client as garbage.
+    """
+    result = {k: v for k, v in headers.items() if k.lower() != "accept-encoding"}
+    result["Accept-Encoding"] = ACCEPT_ENCODING
+    return result
 
 
 def get_scraper(base_url: str) -> cloudscraper.CloudScraper:
@@ -241,7 +253,7 @@ def make_request(data: Dict) -> Dict:
         response = scraper.request(
             method=data["method"],
             url=data["url"],
-            headers=data.get("headers", {}),
+            headers=decodable_headers(data.get("headers", {})),
             data=data.get("body"),
             timeout=data.get("timeout", 30),
         )

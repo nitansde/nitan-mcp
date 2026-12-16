@@ -109,6 +109,20 @@ export const registerReadTopic: RegisterFn = (server, ctx) => {
             return numbers;
           };
 
+          // A non-empty /raw/ page without any post header is not a topic page (changed
+          // format, login or error page). Fail loudly instead of paging on and on.
+          const fetchRawPage = async (page: number): Promise<string> => {
+            const body = (await client.get(`/raw/${topic_id}?page=${page}`)) as unknown;
+            const text = typeof body === "string" ? body : JSON.stringify(body ?? "");
+            if (text.trim().length > 0 && extractPostNumbers(text).length === 0) {
+              const preview = text.trim().slice(0, 200).replace(/\s+/g, " ");
+              const message = `Unexpected /raw/ response for page ${page} (no post headers, ${text.length} chars): ${preview}`;
+              ctx.logger.error(message);
+              throw new Error(message);
+            }
+            return text;
+          };
+
           // Phase 1: Estimate starting page using deletion ratio
           const postsCount = metaData?.posts_count || 0;
           const highestPostNumber = metaData?.highest_post_number || postsCount;
@@ -125,8 +139,7 @@ export const registerReadTopic: RegisterFn = (server, ctx) => {
           let walkSteps = 0;
           let cachedPageText: string | null = null; // Cache the last fetched page to avoid re-fetching
           while (walkSteps < maxWalkSteps) {
-            const probeUrl = `/raw/${topic_id}?page=${currentPage}`;
-            const probeText = (await client.get(probeUrl)) as string;
+            const probeText = await fetchRawPage(currentPage);
             cachedPageText = probeText; // Cache for potential reuse
 
             if (!probeText || probeText.trim().length === 0) {
@@ -179,15 +192,14 @@ export const registerReadTopic: RegisterFn = (server, ctx) => {
           }
 
           // Fetch raw content pages starting from the found page
-          while (fetchedPosts.length < post_limit) {
+          while (fetchedPosts.length < post_limit && currentPage <= maxPages) {
             // Use cached page from walk phase if available, otherwise fetch
             let rawText: string;
             if (cachedPageText !== null) {
               rawText = cachedPageText;
               cachedPageText = null; // Clear cache after use
             } else {
-              const rawUrl = `/raw/${topic_id}?page=${currentPage}`;
-              rawText = (await client.get(rawUrl)) as string;
+              rawText = await fetchRawPage(currentPage);
             }
 
             if (!rawText || rawText.trim().length === 0) break; // No more content
@@ -253,9 +265,6 @@ export const registerReadTopic: RegisterFn = (server, ctx) => {
                 i++;
               }
             }
-            
-            // If we didn't find any posts on this page, we've reached the end
-            if (i === 0 || lines.length === 0) break;
             
             currentPage++;
           }
